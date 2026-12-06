@@ -47,11 +47,10 @@ static ssize_t write_block(struct exfat_de_iter *iter, unsigned int block)
 		if (BITMAP_GET(desc->dirty, i)) {
 			device_offset = exfat_c2o(exfat, desc->p_clus) +
 				desc->offset;
-			if (exfat_write(exfat->blk_dev->dev_fd,
+			if (!exfat_write_full(exfat->blk_dev->dev_fd,
 					desc->buffer + i * iter->write_size,
 					iter->write_size,
-					device_offset + i * iter->write_size)
-					!= (ssize_t)iter->write_size)
+					device_offset + i * iter->write_size))
 				return -EIO;
 			BITMAP_CLEAR(desc->dirty, i);
 		}
@@ -269,8 +268,11 @@ int exfat_de_iter_get(struct exfat_de_iter *iter,
 			ith * sizeof(struct exfat_dentry);
 	block = (unsigned int)(next_de_file_offset / iter->read_size);
 
-	if (next_de_file_offset + sizeof(struct exfat_dentry) >
-		iter->parent->size)
+	if (next_de_file_offset < 0 ||
+			next_de_file_offset + (off_t)sizeof(struct exfat_dentry) < 0)
+		return -EOVERFLOW;
+
+	if ((uint64_t)next_de_file_offset + sizeof(struct exfat_dentry) > iter->parent->size)
 		return EOF;
 
 	/* read next cluster if needed */
@@ -381,14 +383,14 @@ int exfat_de_iter_revert(struct exfat_de_iter *iter, int num)
 	dest_bd->p_clus = clu;
 	dest_bd->offset = offset;
 
-	if (exfat_read(exfat->blk_dev->dev_fd, dest_bd->buffer, iter->read_size,
-			exfat_c2o(exfat, clu) + offset) != iter->read_size)
+	if (!exfat_read_full(exfat->blk_dev->dev_fd, dest_bd->buffer, iter->read_size,
+			exfat_c2o(exfat, clu) + offset))
 		return -EIO;
 
 out:
 	iter->max_skip_dentries = 0;
 	iter->de_file_offset = file_offset;
-	iter->next_read_offset = (file_offset & ~(iter->read_size - 1)) + iter->read_size;
+	iter->next_read_offset = (file_offset & ~((off_t)iter->read_size - 1)) + iter->read_size;
 
 	return 0;
 }
@@ -761,8 +763,8 @@ int exfat_update_file_dentry_set(struct exfat *exfat,
 		}
 	}
 
-	dset[1].dentry.stream.valid_size = cpu_to_le64(ccount * exfat->clus_size);
-	dset[1].dentry.stream.size = cpu_to_le64(ccount * exfat->clus_size);
+	dset[1].dentry.stream.valid_size = cpu_to_le64((uint64_t)ccount * exfat->clus_size);
+	dset[1].dentry.stream.size = cpu_to_le64((uint64_t)ccount * exfat->clus_size);
 	if (start_clu)
 		dset[1].dentry.stream.start_clu = cpu_to_le32(start_clu);
 
@@ -903,14 +905,14 @@ static int exfat_write_dentry_set(struct exfat *exfat,
 		sec_half_off = exfat_c2o(exfat, next_clus);
 	}
 
-	if (exfat_write(exfat->blk_dev->dev_fd, dset, first_half_len,
-			first_half_off) != (ssize_t)first_half_len)
+	if (!exfat_write_full(exfat->blk_dev->dev_fd, dset, first_half_len,
+			first_half_off))
 		return -EIO;
 
 	if (sec_half_len) {
 		dset = (struct exfat_dentry *)((char *)dset + first_half_len);
-		if (exfat_write(exfat->blk_dev->dev_fd, dset, sec_half_len,
-				sec_half_off) != (ssize_t)sec_half_len)
+		if (!exfat_write_full(exfat->blk_dev->dev_fd, dset, sec_half_len,
+				sec_half_off))
 			return -EIO;
 	}
 
